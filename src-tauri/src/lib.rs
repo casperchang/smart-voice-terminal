@@ -1,0 +1,240 @@
+use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::io::{Read, Write};
+use std::process::{Child, Command};
+use tauri::{AppHandle, Emitter, State};
+
+struct AppState {
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    master: Arc<Mutex<Option<Box<dyn portable_pty::MasterPty + Send>>>>,
+    recording_process: Arc<Mutex<Option<Child>>>,
+}
+
+#[tauri::command]
+fn init_pty(app_handle: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    // Only init once
+    if state.writer.lock().unwrap().is_some() {
+        return Ok(());
+    }
+
+    let pty_system = NativePtySystem::default();
+    let pair = pty_system.openpty(PtySize {
+        rows: 24,
+        cols: 80,
+        pixel_width: 0,
+        pixel_height: 0,
+    }).map_err(|e| e.to_string())?;
+
+    let mut cmd = CommandBuilder::new("bash");
+    cmd.env("TERM", "xterm-256color");
+    // Start bash as an interactive login shell so it loads .bashrc and sets up the prompt
+    cmd.arg("-l");
+
+    let _child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let master = pair.master;
+
+    *state.writer.lock().unwrap() = Some(writer);
+    *state.master.lock().unwrap() = Some(master);
+
+    thread::spawn(move || {
+        let mut buf = [0; 2048];
+        // Bytes of a multi-byte UTF-8 char split across reads, carried to the next read
+        let mut pending: Vec<u8> = Vec::new();
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 { break; }
+            pending.extend_from_slice(&buf[..n]);
+            let emit_len = match std::str::from_utf8(&pending) {
+                Ok(_) => pending.len(),
+                // error_len() == None means the data ends mid-character: hold back the tail
+                Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                // Genuinely invalid bytes: emit everything lossily
+                Err(_) => pending.len(),
+            };
+            if emit_len == 0 { continue; }
+            let output = String::from_utf8_lossy(&pending[..emit_len]).to_string();
+            pending.drain(..emit_len);
+            let _ = app_handle.emit("pty-output", output);
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+fn pty_write(state: State<'_, AppState>, data: String) {
+    if let Some(writer) = state.writer.lock().unwrap().as_mut() {
+        let _ = write!(writer, "{}", data);
+    }
+}
+
+#[tauri::command]
+fn pty_resize(state: State<'_, AppState>, rows: u16, cols: u16) {
+    if let Some(master) = state.master.lock().unwrap().as_mut() {
+        let _ = master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+    }
+}
+
+#[tauri::command]
+fn start_recording(state: State<'_, AppState>) -> Result<(), String> {
+    let child = Command::new("arecord")
+        .args(&["-f", "S16_LE", "-c", "1", "-r", "16000", "/tmp/smart_voice_record.wav"])
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    
+    let mut proc = state.recording_process.lock().unwrap();
+    *proc = Some(child);
+    Ok(())
+}
+
+/// whisper.cpp checkout: $SMART_VOICE_WHISPER_DIR, else `whisper_stt/` next to `src-tauri/`
+/// (resolved at compile time, so the built binary works from anywhere).
+fn whisper_dir() -> std::path::PathBuf {
+    std::env::var_os("SMART_VOICE_WHISPER_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../whisper_stt"))
+}
+
+// First existing entry wins: GPU build before CPU build, larger model before base
+const WHISPER_BINS: &[&str] = &["build-cuda/bin/whisper-cli", "build/bin/whisper-cli"];
+const WHISPER_MODELS: &[&str] = &["models/ggml-large-v3-turbo.bin", "models/ggml-base.bin"];
+
+fn first_existing(candidates: &[&str]) -> Option<std::path::PathBuf> {
+    candidates
+        .iter()
+        .map(|rel| whisper_dir().join(rel))
+        .find(|p| p.exists())
+}
+
+/// Human-readable "model · backend" label for the UI.
+#[tauri::command]
+fn stt_backend_info() -> String {
+    let model = first_existing(WHISPER_MODELS)
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().trim_start_matches("ggml-").to_string()))
+        .unwrap_or_else(|| "no model".to_string());
+    let backend = match first_existing(WHISPER_BINS) {
+        Some(p) if p.to_string_lossy().contains("build-cuda") => "CUDA",
+        Some(_) => "CPU",
+        None => "no whisper-cli",
+    };
+    format!("{} · {}", model, backend)
+}
+
+/// Stop arecord with SIGINT so it finalizes the WAV header; SIGKILL only as a fallback.
+fn stop_arecord(mut child: Child) {
+    let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).status();
+    for _ in 0..40 {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A line is a whisper special token like [BLANK_AUDIO] or [Music] only if it is fully bracketed.
+fn is_special_token(line: &str) -> bool {
+    line.starts_with('[') && line.ends_with(']')
+}
+
+/// "[00:00:00.000 --> 00:00:10.000]  text" -> "  text"
+fn strip_timestamp(line: &str) -> &str {
+    let t = line.trim_start();
+    if t.starts_with('[') {
+        if let Some(end) = t.find(']') {
+            if t[..end].contains("-->") {
+                return &t[end + 1..];
+            }
+        }
+    }
+    line
+}
+
+#[tauri::command]
+async fn stop_recording_and_transcribe(
+    state: State<'_, AppState>,
+    language: Option<String>,
+    prompt: Option<String>,
+) -> Result<String, String> {
+    // 1. Stop recording
+    let child = state
+        .recording_process
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| "Not recording".to_string())?;
+
+    // 2. Run whisper off the async runtime so the UI stays responsive
+    tauri::async_runtime::spawn_blocking(move || {
+        stop_arecord(child);
+
+        let bin = first_existing(WHISPER_BINS).ok_or("whisper-cli not found (build whisper_stt first)")?;
+        let model = first_existing(WHISPER_MODELS).ok_or("No whisper model found in whisper_stt/models")?;
+        let language = language.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "auto".to_string());
+
+        let mut cmd = Command::new(bin);
+        cmd.arg("-m").arg(model)
+            .args(["-f", "/tmp/smart_voice_record.wav"])
+            // Timestamps kept on purpose: one line per segment, so the pauses between
+            // segments survive and the frontend can punctuate them (Chinese has no spaces)
+            .arg("-np") // no prints/headers
+            .args(["-l", &language]);
+        // Initial prompt biases decoding toward vocabulary seen in the terminal
+        if let Some(p) = prompt.filter(|p| !p.trim().is_empty()) {
+            cmd.args(["--prompt", &p]);
+        }
+
+        let output = cmd.output().map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "whisper-cli failed: {}",
+                String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("unknown error")
+            ));
+        }
+
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+
+        // One segment per line: strip the timestamp, drop empty lines and special tokens
+        let cleaned = text.lines()
+            .map(|l| strip_timestamp(l).trim())
+            .filter(|l| !l.is_empty())
+            .filter(|l| !is_special_token(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        Ok(cleaned)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // WebKitGTK's DMA-BUF renderer fails on NVIDIA (KMS "Permission denied") and leaves a blank window
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
+    let app_state = AppState {
+        writer: Arc::new(Mutex::new(None)),
+        master: Arc::new(Mutex::new(None)),
+        recording_process: Arc::new(Mutex::new(None)),
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .invoke_handler(tauri::generate_handler![init_pty, pty_write, pty_resize, start_recording, stop_recording_and_transcribe, stt_backend_info])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
