@@ -82,10 +82,16 @@ fn pty_resize(state: State<'_, AppState>, rows: u16, cols: u16) {
     }
 }
 
+/// Per-process recording file, so several app instances never overwrite each other's audio.
+fn record_path() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("smart_voice_record_{}.wav", std::process::id()))
+}
+
 #[tauri::command]
 fn start_recording(state: State<'_, AppState>) -> Result<(), String> {
     let child = Command::new("arecord")
-        .args(&["-f", "S16_LE", "-c", "1", "-r", "16000", "/tmp/smart_voice_record.wav"])
+        .args(&["-f", "S16_LE", "-c", "1", "-r", "16000"])
+        .arg(record_path())
         .spawn()
         .map_err(|e| e.to_string())?;
     
@@ -182,7 +188,7 @@ async fn stop_recording_and_transcribe(
 
         let mut cmd = Command::new(bin);
         cmd.arg("-m").arg(model)
-            .args(["-f", "/tmp/smart_voice_record.wav"])
+            .arg("-f").arg(record_path())
             // Timestamps kept on purpose: one line per segment, so the pauses between
             // segments survive and the frontend can punctuate them (Chinese has no spaces)
             .arg("-np") // no prints/headers
@@ -192,7 +198,9 @@ async fn stop_recording_and_transcribe(
             cmd.args(["--prompt", &p]);
         }
 
-        let output = cmd.output().map_err(|e| e.to_string())?;
+        let output = cmd.output();
+        let _ = std::fs::remove_file(record_path());
+        let output = output.map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Err(format!(
                 "whisper-cli failed: {}",

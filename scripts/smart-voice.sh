@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Start Smart Voice Terminal (voice key-in helper).
 # Tip: ln -s "$PWD/scripts/smart-voice.sh" ~/smart-voice.sh  to start it from anywhere.
-#   scripts/smart-voice.sh            start the app (rebuilds first if the source changed)
+#   scripts/smart-voice.sh            start an instance (rebuilds first if the source changed);
+#                                     run it again for more instances (they share Ollama/whisper)
 #   scripts/smart-voice.sh --rebuild  force a fresh release build, then start
-#   scripts/smart-voice.sh --stop     quit a running instance
+#   scripts/smart-voice.sh --list     show running instances
+#   scripts/smart-voice.sh --stop     quit all running instances
 set -uo pipefail
 
 # Project root = parent of this script's real location (works through a symlink, e.g. ~/smart-voice.sh)
 PROJECT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 BIN="$PROJECT/src-tauri/target/release/tauri-app"
-LOG="$HOME/.cache/smart-voice-terminal.log"
+LOG_DIR="$HOME/.cache/smart-voice-terminal"   # one log per instance: <pid>.log
+BUILD_LOG="$LOG_DIR/build.log"
 OLLAMA_URL="http://127.0.0.1:11434"
 
 say()  { printf '▶ %s\n' "$*"; }
@@ -17,24 +20,26 @@ ok()   { printf '✅ %s\n' "$*"; }
 warn() { printf '⚠️  %s\n' "$*"; }
 fail() { printf '❌ %s\n' "$*"; exit 1; }
 
-running_pid() { pgrep -f -x "$BIN" | head -1; }
+running_pids() { pgrep -f -x "$BIN" | tr '\n' ' ' | sed 's/ $//'; }
 
-# --- stop ---------------------------------------------------------------
+# --- list / stop --------------------------------------------------------
+if [[ "${1:-}" == "--list" ]]; then
+    pids=$(running_pids)
+    if [[ -z "$pids" ]]; then ok "Smart Voice Terminal is not running."; else ok "Running instances (pid): $pids"; fi
+    exit 0
+fi
 if [[ "${1:-}" == "--stop" ]]; then
-    pid=$(running_pid)
-    if [[ -z "$pid" ]]; then ok "Smart Voice Terminal is not running."; exit 0; fi
-    kill "$pid" && ok "Stopped Smart Voice Terminal (pid $pid)." || fail "Could not stop pid $pid."
+    pids=$(running_pids)
+    if [[ -z "$pids" ]]; then ok "Smart Voice Terminal is not running."; exit 0; fi
+    # shellcheck disable=SC2086
+    kill $pids && ok "Stopped Smart Voice Terminal (pid $pids)." || fail "Could not stop pid(s) $pids."
     exit 0
 fi
 
 [[ -d "$PROJECT" ]] || fail "Project not found: $PROJECT"
-
-# --- already running? ---------------------------------------------------
-pid=$(running_pid)
-if [[ -n "$pid" ]]; then
-    ok "Smart Voice Terminal is already running (pid $pid). Use '$0 --stop' to quit it."
-    exit 0
-fi
+mkdir -p "$LOG_DIR"
+# Prune instance logs older than a week
+find "$LOG_DIR" -name '[0-9]*.log' -mtime +7 -delete 2>/dev/null
 
 # --- build if needed ----------------------------------------------------
 needs_build=0
@@ -55,9 +60,10 @@ else
 fi
 
 if (( needs_build )); then
+    [[ -n "$(running_pids)" ]] && warn "Instances already running keep the old version until restarted."
     say "Building release version (first time takes a few minutes)..."
-    ( cd "$PROJECT" && npm run tauri build -- --no-bundle ) > "$LOG.build" 2>&1 \
-        || { tail -20 "$LOG.build"; fail "Build failed. Full log: $LOG.build"; }
+    ( cd "$PROJECT" && npm run tauri build -- --no-bundle ) > "$BUILD_LOG" 2>&1 \
+        || { tail -20 "$BUILD_LOG"; fail "Build failed. Full log: $BUILD_LOG"; }
     ok "Build finished."
 fi
 
@@ -72,15 +78,20 @@ command -v arecord > /dev/null || warn "'arecord' not found: voice recording won
     || warn "whisper-cli not built: speech recognition won't work."
 
 # --- launch (detached, survives closing this terminal) ------------------
-mkdir -p "$(dirname "$LOG")"
-say "Starting Smart Voice Terminal..."
-setsid "$BIN" > "$LOG" 2>&1 < /dev/null &
+others=$(running_pids)
+say "Starting Smart Voice Terminal${others:+ (another instance; already running: $others)}..."
+tmp_log=$(mktemp "$LOG_DIR/starting.XXXXXX")
+setsid "$BIN" > "$tmp_log" 2>&1 < /dev/null &
+pid=$!
 disown
+# Rename the log after the pid (the app keeps writing to it through its open file)
+LOG="$LOG_DIR/$pid.log"
+mv "$tmp_log" "$LOG"
 
 sleep 2
-pid=$(running_pid)
-if [[ -n "$pid" ]]; then
+if kill -0 "$pid" 2>/dev/null; then
     ok "Smart Voice Terminal started (pid $pid). Log: $LOG"
+    ok "Running instances: $(running_pids)"
 else
     tail -20 "$LOG"
     fail "App exited right after starting. Log: $LOG"

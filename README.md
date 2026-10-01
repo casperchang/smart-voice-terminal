@@ -78,13 +78,18 @@ which ones are active, e.g. `large-v3-turbo · CUDA`.
 ## Usage
 
 ```bash
-scripts/smart-voice.sh            # start (rebuilds automatically if the source changed)
-scripts/smart-voice.sh --stop     # quit
+scripts/smart-voice.sh            # start an instance (rebuilds automatically if the source changed)
+scripts/smart-voice.sh --list     # show running instances
+scripts/smart-voice.sh --stop     # quit all instances
 scripts/smart-voice.sh --rebuild  # force a fresh build
 
 # optional: start it from anywhere with ~/smart-voice.sh
 ln -s "$PWD/scripts/smart-voice.sh" ~/smart-voice.sh
 ```
+
+Run it again to open another window. Each instance has its own terminal and
+recording, and they all share Ollama and the whisper model files (and the sidebar
+settings). F12 only records in the focused window.
 
 1. Work in the terminal on the left as usual, e.g. run `claude`.
 2. Hold **F12** and speak, then release.
@@ -136,7 +141,7 @@ npm run tauri dev    # hot-reloading dev build
 - **"Ollama Offline":** start Ollama (`systemctl start ollama` or `ollama serve`), then click the refresh button next to the model list.
 - **First refinement is slow:** Ollama is loading the model into memory. It then stays loaded for 30 minutes.
 - **"(No speech detected)":** check the microphone with `arecord -d 3 test.wav && aplay test.wav`.
-- **Logs:** `~/.cache/smart-voice-terminal.log`.
+- **Logs:** `~/.cache/smart-voice-terminal/<pid>.log` per instance, `build.log` for builds.
 
 ## License
 
