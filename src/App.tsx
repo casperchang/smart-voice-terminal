@@ -297,22 +297,28 @@ function App() {
       }, 150);
     });
 
-    // 2. Middle click to paste
+    // 2. Middle click to paste. preventDefault stops WebKitGTK's own middle-click paste of the
+    // PRIMARY selection (xterm.js sets it on Linux), which xterm would paste a second time.
     const host = terminalRef.current;
     const handleMouseUp = (e: MouseEvent) => {
-      if (e.button === 1) pasteFromClipboard();
+      if (e.button !== 1) return;
+      e.preventDefault();
+      pasteFromClipboard();
     };
     host.addEventListener("mouseup", handleMouseUp);
 
-    // 3. Ctrl+Shift+C / Ctrl+Shift+V
+    // 3. Ctrl+Shift+C / Ctrl+Shift+V. Returning false only stops xterm; preventDefault also
+    // stops WebKitGTK's native copy/paste for the key, or the text would be pasted twice.
     term.attachCustomKeyEventHandler((arg) => {
       if (arg.ctrlKey && arg.shiftKey && arg.type === "keydown") {
         if (arg.code === "KeyC") {
+          arg.preventDefault();
           const selection = term.getSelection();
           if (selection) copyToClipboard(selection);
           return false;
         }
         if (arg.code === "KeyV") {
+          arg.preventDefault();
           pasteFromClipboard();
           return false;
         }
