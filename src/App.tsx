@@ -218,6 +218,8 @@ function App() {
       cursorBlink: true,
       fontFamily: 'Consolas, "DejaVu Sans Mono", monospace',
       fontSize: 14,
+      // Extra line spacing so underscores ('_') at the bottom of a cell aren't clipped by the next row
+      lineHeight: 1.2,
       theme: {
         background: "#151515",
         foreground: "#d4d4d4",
