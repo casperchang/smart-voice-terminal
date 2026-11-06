@@ -11,7 +11,8 @@ import {
   Trash2,
   Undo2,
   Cpu,
-  Terminal as TerminalIcon
+  Terminal as TerminalIcon,
+  BookOpenText,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -19,6 +20,7 @@ import { writeText as writeClipboard, readText as readClipboard } from "@tauri-a
 import "@xterm/xterm/css/xterm.css";
 import { OLLAMA_URL, refineDraft, diffWords } from "./refine";
 import { formatTranscript, normalizeCJK, hasCJK } from "./transcript";
+import ReadAloudPanel from "./ReadAloudPanel";
 import "./App.css";
 
 const WHISPER_LANGUAGES: { code: string; label: string }[] = [
@@ -99,7 +101,39 @@ function sanitizeForTerminal(text: string): string {
     .replace(/\s+$/, "");
 }
 
+const READ_PANEL_MIN = 260;
+const READ_PANEL_MAX = 900;
+
 function App() {
+  // Left read-aloud panel: open/closed and width, remembered between runs
+  const [readPanelOpen, setReadPanelOpen] = useState(() => loadSetting("readPanelOpen") === "true");
+  const [readPanelWidth, setReadPanelWidth] = useState(() => Number(loadSetting("readPanelWidth")) || 380);
+  const toggleReadPanel = () => {
+    setReadPanelOpen((open) => {
+      saveSetting("readPanelOpen", String(!open));
+      return !open;
+    });
+  };
+  const startPanelResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = readPanelWidth;
+    let w = startW;
+    const onMove = (ev: MouseEvent) => {
+      w = Math.min(READ_PANEL_MAX, Math.max(READ_PANEL_MIN, startW + ev.clientX - startX));
+      setReadPanelWidth(w);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.classList.remove("resizing");
+      saveSetting("readPanelWidth", String(w));
+    };
+    document.body.classList.add("resizing");
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const terminalRef = useRef<HTMLDivElement>(null);
   const termInstance = useRef<Terminal | null>(null);
   const [isRecording, setIsRecording] = useState(false);
@@ -565,7 +599,26 @@ function App() {
 
   return (
     <div className="container">
-      {/* Left: Terminal */}
+      {/* Far left: activity bar with the read-aloud panel toggle (like an IDE side bar) */}
+      <div className="activity-bar">
+        <button
+          className={`activity-btn ${readPanelOpen ? "active" : ""}`}
+          onClick={toggleReadPanel}
+          title={readPanelOpen ? "Hide Read Aloud panel" : "Show Read Aloud panel"}
+        >
+          <BookOpenText size={20} />
+        </button>
+      </div>
+
+      {/* Left: Read Aloud (paste text, listen with sentence highlighting) */}
+      {readPanelOpen && (
+        <>
+          <ReadAloudPanel width={readPanelWidth} />
+          <div className="panel-resizer" onMouseDown={startPanelResize} title="Drag to resize" />
+        </>
+      )}
+
+      {/* Middle: Terminal */}
       <div className="terminal-container">
         <div className="terminal-host" ref={terminalRef} />
       </div>

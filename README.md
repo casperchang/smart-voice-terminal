@@ -30,6 +30,7 @@ Everything runs on your machine: no cloud speech or LLM APIs.
 - **"My terms":** your own names (e.g. `Antigravity, Claude Code`) are passed to both Whisper and the LLM so they come out spelled right.
 - **Review before sending:** a *heard → corrected* view (~~removed~~ / highlighted) shows exactly what the LLM changed. **Use raw** reverts to the plain transcript.
 - **Send to Terminal inserts text without pressing Enter.** Dictate several pieces, then press Enter yourself. Multi-line text uses bracketed paste, so nothing runs early, and control characters are stripped.
+- **Read Aloud panel (left, toggle with the book icon on the far left):** paste a long agent reply (middle-click or Ctrl+V; selecting text in the terminal copies it) and press **Speak**. It is read with local [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (`af_heart` by default, the EchoMentor voice; Chinese sentences use a `zf_` voice) and the sentence being spoken is highlighted in yellow. Click a sentence to read from there; Space pauses, Esc stops. The TTS server (`scripts/tts_server.py`) starts on first use, is shared by all instances, and exits after 2 h idle. It needs a Python with `kokoro_onnx` (default `~/proj_English_EchoMentor/.venv/bin/python`, override with `SMART_VOICE_TTS_PYTHON`) and the model in `~/models/kokoro/`.
 - **Terminal conveniences:** select to copy (system clipboard), middle-click to paste, and Ctrl+Shift+C / Ctrl+Shift+V.
 
 ## Requirements

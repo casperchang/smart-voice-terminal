@@ -29,6 +29,8 @@ if [[ "${1:-}" == "--list" ]]; then
     exit 0
 fi
 if [[ "${1:-}" == "--stop" ]]; then
+    # The shared read-aloud TTS server (started on demand; also exits by itself after 2 h idle)
+    pkill -f "scripts/tts_server.py" && ok "Stopped the read-aloud TTS server."
     pids=$(running_pids)
     if [[ -z "$pids" ]]; then ok "Smart Voice Terminal is not running."; exit 0; fi
     # shellcheck disable=SC2086

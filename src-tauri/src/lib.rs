@@ -224,6 +224,56 @@ async fn stop_recording_and_transcribe(
     .map_err(|e| e.to_string())?
 }
 
+// ---- Read-aloud TTS (Kokoro sidecar, shared by all instances) ----------------
+const TTS_PORT: u16 = 8721;
+
+fn tts_server_up() -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], TTS_PORT));
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+}
+
+/// Python with kokoro_onnx: $SMART_VOICE_TTS_PYTHON, else EchoMentor's venv.
+fn tts_python() -> std::path::PathBuf {
+    std::env::var_os("SMART_VOICE_TTS_PYTHON")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            std::path::Path::new(&home).join("proj_English_EchoMentor/.venv/bin/python")
+        })
+}
+
+/// Start the TTS server if nothing listens on its port yet. Returns the base URL; the
+/// frontend polls /health because loading the model takes a few seconds.
+#[tauri::command]
+fn ensure_tts_server() -> Result<String, String> {
+    let url = format!("http://127.0.0.1:{}", TTS_PORT);
+    if tts_server_up() {
+        return Ok(url);
+    }
+    let python = tts_python();
+    if !python.exists() {
+        return Err(format!("TTS python not found: {} (set SMART_VOICE_TTS_PYTHON)", python.display()));
+    }
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/tts_server.py");
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let log_dir = std::path::Path::new(&home).join(".cache/smart-voice-terminal");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let log = std::fs::File::create(log_dir.join("tts-server.log")).map_err(|e| e.to_string())?;
+    let log_err = log.try_clone().map_err(|e| e.to_string())?;
+    // setsid: the server outlives this instance so other instances keep using it
+    Command::new("setsid")
+        .arg(python)
+        .arg("-I")
+        .arg(script)
+        .args(["--port", &TTS_PORT.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(log)
+        .stderr(log_err)
+        .spawn()
+        .map_err(|e| format!("could not start TTS server: {}", e))?;
+    Ok(url)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // WebKitGTK's DMA-BUF renderer fails on NVIDIA (KMS "Permission denied") and leaves a blank window
@@ -242,7 +292,7 @@ pub fn run() {
         .manage(app_state)
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![init_pty, pty_write, pty_resize, start_recording, stop_recording_and_transcribe, stt_backend_info])
+        .invoke_handler(tauri::generate_handler![init_pty, pty_write, pty_resize, start_recording, stop_recording_and_transcribe, stt_backend_info, ensure_tts_server])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

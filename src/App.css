@@ -516,3 +516,252 @@ body, html {
 .sidebar::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* ---- Activity bar + Read Aloud panel (left) ---------------------------- */
+.activity-bar {
+  width: 44px;
+  flex-shrink: 0;
+  background-color: #18181b;
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+  gap: 6px;
+}
+
+.activity-btn {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 4px;
+  color: #71717a;
+  cursor: pointer;
+}
+
+.activity-btn:hover {
+  color: #e4e4e7;
+}
+
+.activity-btn.active {
+  color: #facc15;
+  border-left-color: #facc15;
+}
+
+.ra-panel {
+  flex-shrink: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--panel-bg);
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.panel-resizer {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background-color: var(--border-color);
+  transition: background-color 0.15s;
+}
+
+.panel-resizer:hover,
+body.resizing .panel-resizer {
+  background-color: #facc15;
+}
+
+/* No text selection / iframe stealing while dragging the divider */
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.ra-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.ra-header h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ra-header-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ra-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  padding: 10px 12px;
+}
+
+.ra-editor,
+.ra-reader {
+  flex: 1;
+  min-height: 0;
+  box-sizing: border-box;
+  background-color: #161618;
+  color: #e4e4e7;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans CJK TC', sans-serif;
+  font-size: 14.5px;
+  line-height: 1.7;
+  outline: none;
+  overflow-y: auto;
+}
+
+.ra-editor {
+  resize: none;
+}
+
+.ra-editor:focus,
+.ra-reader:focus {
+  border-color: #a16207;
+}
+
+.ra-reader {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+
+.ra-seg {
+  border-radius: 3px;
+  padding: 1px 0;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.ra-seg:hover {
+  background-color: rgba(250, 204, 21, 0.12);
+}
+
+.ra-seg.done {
+  color: #8b8b93;
+}
+
+.ra-seg.current {
+  background-color: #fde68a;
+  color: #1c1917;
+  box-shadow: 0 0 0 2px #fde68a;
+}
+
+.ra-controls {
+  border-top: 1px solid var(--border-color);
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ra-transport {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.ra-speak-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background-color: #a16207;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.ra-speak-btn:hover:not(:disabled) {
+  background-color: #ca8a04;
+}
+
+.ra-speak-btn.active {
+  background-color: #854d0e;
+}
+
+.ra-speak-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ra-icon-btn {
+  width: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #27272a;
+  color: #e4e4e7;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ra-icon-btn:hover:not(:disabled) {
+  background-color: #323238;
+}
+
+.ra-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ra-settings {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ra-settings label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--muted-text);
+  font-weight: 600;
+  flex: 1 1 90px;
+  min-width: 0;
+}
+
+.ra-settings .model-select {
+  min-width: 0;
+  width: 100%;
+}
+
+.ra-status {
+  font-size: 0.72rem;
+  color: #a1a1aa;
+}
+
+.ra-status.error {
+  color: #f87171;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
