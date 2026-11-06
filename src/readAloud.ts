@@ -6,14 +6,17 @@ export interface Segment {
   end: number;
   speech: string; // cleaned text for TTS ("" = nothing speakable, skipped)
   cjk: boolean;
+  // Highlight unit: a list item is one group (read as one piece, even with several
+  // sentences); in ordinary paragraphs each sentence is its own group
+  group: number;
 }
 
 const CJK_RE = /[㐀-鿿豈-﫿]/;
 const MAX_SEGMENT = 300; // Kokoro handles ~510 phonemes; long runs are split at commas
 
-// Sentence end: . ! ? (+ closing quotes/brackets) before whitespace, CJK 。！？；, or a line break
-// (a line break only counts when it is a real break, see isHardBreak)
-const BOUNDARY_RE = /[.!?]+["')\]]*(?=\s)|[。！？；]+[」』）"]*|\n/g;
+// Sentence end: . ! ? (+ closing quotes/brackets) before whitespace, or CJK 。！？；
+const SENTENCE_RE = /[.!?]+["')\]]*(?=\s)|[。！？；]+[」』）"]*/g;
+const LIST_ITEM_RE = /^\s*(?:[-+*•●○◦▪]|\d+[.)])\s/;
 const SOFT_BREAK_RE = /[,，、;:：]\s*/g;
 
 // A line that starts a new block: list item, heading, quote, table row, TUI glyph, code fence
@@ -48,27 +51,46 @@ export function splitSegments(text: string): Segment[] {
   const longest = Math.max(0, ...lines.map((l) => displayWidth(l.trimEnd())));
   const wrapWidth = lines.length >= 3 && longest >= 60 ? longest : 0;
 
-  const pieces: [number, number][] = [];
+  // 1. Blocks: split at real line breaks only (wrapped lines stay together)
+  const blocks: [number, number][] = [];
   let last = 0;
-  for (const m of text.matchAll(BOUNDARY_RE)) {
-    if (m[0] === "\n" && !isHardBreak(text, m.index!, wrapWidth)) continue;
-    const end = m.index! + m[0].length;
-    pieces.push([last, end]);
-    last = end;
+  for (let nl = text.indexOf("\n"); nl !== -1; nl = text.indexOf("\n", nl + 1)) {
+    if (!isHardBreak(text, nl, wrapWidth)) continue;
+    blocks.push([last, nl]);
+    last = nl + 1;
   }
-  if (last < text.length) pieces.push([last, text.length]);
+  blocks.push([last, text.length]);
 
+  // 2. Sentences inside each block; Kokoro gets one sentence at a time
   const out: Segment[] = [];
-  for (const [s, e] of pieces) {
-    for (const [a, b] of splitLong(text, s, e)) {
-      // Trim surrounding whitespace so the highlight hugs the sentence
-      let a2 = a;
-      let b2 = b;
-      while (a2 < b2 && /\s/.test(text[a2])) a2++;
-      while (b2 > a2 && /\s/.test(text[b2 - 1])) b2--;
-      if (a2 >= b2) continue;
-      const raw = text.slice(a2, b2);
-      out.push({ start: a2, end: b2, speech: cleanForSpeech(raw), cjk: CJK_RE.test(raw) });
+  let group = -1;
+  for (const [bs, be] of blocks) {
+    const marker = text.slice(bs, be).match(LIST_ITEM_RE);
+    const isListItem = !!marker;
+    // Scan for sentence ends after the list marker, so "1." isn't a sentence of its own
+    const scanFrom = bs + (marker ? marker[0].length : 0);
+    let newGroup = true;
+    const pieces: [number, number][] = [];
+    let p = bs;
+    for (const m of text.slice(scanFrom, be).matchAll(SENTENCE_RE)) {
+      const end = scanFrom + m.index! + m[0].length;
+      pieces.push([p, end]);
+      p = end;
+    }
+    if (p < be) pieces.push([p, be]);
+    for (const [s, e] of pieces) {
+      for (const [a, b] of splitLong(text, s, e)) {
+        // Trim surrounding whitespace so the highlight hugs the text
+        let a2 = a;
+        let b2 = b;
+        while (a2 < b2 && /\s/.test(text[a2])) a2++;
+        while (b2 > a2 && /\s/.test(text[b2 - 1])) b2--;
+        if (a2 >= b2) continue;
+        if (newGroup || !isListItem) group++;
+        newGroup = false;
+        const raw = text.slice(a2, b2);
+        out.push({ start: a2, end: b2, speech: cleanForSpeech(raw), cjk: CJK_RE.test(raw), group });
+      }
     }
   }
   return out;

@@ -64,6 +64,17 @@ export default function ReadAloudPanel({ width }: { width: number }) {
   useEffect(() => save("readAloud.text", text), [text]);
 
   const segments = useMemo(() => splitSegments(text), [text]);
+  // Highlight units: a list item (possibly several sentences) or one sentence
+  const groups = useMemo(() => {
+    const gs: { start: number; end: number; first: number }[] = [];
+    segments.forEach((seg, i) => {
+      const g = gs[seg.group];
+      if (g) g.end = seg.end;
+      else gs[seg.group] = { start: seg.start, end: seg.end, first: i };
+    });
+    return gs;
+  }, [segments]);
+  const currentGroup = current >= 0 ? segments[current]?.group ?? -1 : -1;
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
   const settingsRef = useRef({ enVoice, zhVoice, speed });
@@ -234,10 +245,14 @@ export default function ReadAloudPanel({ width }: { width: number }) {
     }
   };
 
+  // Previous / next highlight unit (list item or sentence)
   const skip = (dir: 1 | -1) => {
-    if (current < 0) return;
-    const target = nextSpeakable(current + dir, dir);
-    if (target !== -1) playFrom(target);
+    if (currentGroup < 0) return;
+    for (let g = currentGroup + dir; g >= 0 && g < groups.length; g += dir) {
+      const first = groups[g].first;
+      const target = nextSpeakable(first);
+      if (target !== -1 && segments[target].group === g) return playFrom(first);
+    }
   };
 
   // Stop on unmount (panel closed)
@@ -257,8 +272,8 @@ export default function ReadAloudPanel({ width }: { width: number }) {
   // Keep the spoken sentence in view
   const currentRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
-    currentRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [current]);
+    currentRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [currentGroup]);
 
   // ---- Text input -----------------------------------------------------------
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -332,21 +347,21 @@ export default function ReadAloudPanel({ width }: { width: number }) {
   const renderReader = () => {
     const parts: React.ReactNode[] = [];
     let pos = 0;
-    segments.forEach((seg, i) => {
-      if (seg.start > pos) parts.push(text.slice(pos, seg.start));
-      const cls = i === current ? "ra-seg current" : current >= 0 && i < current ? "ra-seg done" : "ra-seg";
+    groups.forEach((g, i) => {
+      if (g.start > pos) parts.push(text.slice(pos, g.start));
+      const cls = i === currentGroup ? "ra-seg current" : currentGroup >= 0 && i < currentGroup ? "ra-seg done" : "ra-seg";
       parts.push(
         <span
           key={i}
-          ref={i === current ? currentRef : undefined}
+          ref={i === currentGroup ? currentRef : undefined}
           className={cls}
-          onClick={() => seg.speech && playFrom(i)}
-          title={seg.speech ? "Read from here" : undefined}
+          onClick={() => playFrom(g.first)}
+          title="Read from here"
         >
-          {text.slice(seg.start, seg.end)}
+          {text.slice(g.start, g.end)}
         </span>
       );
-      pos = seg.end;
+      pos = g.end;
     });
     if (pos < text.length) parts.push(text.slice(pos));
     return parts;
@@ -505,8 +520,8 @@ export default function ReadAloudPanel({ width }: { width: number }) {
         {(status || error) && <div className={`ra-status ${error ? "error" : ""}`}>{error || status}</div>}
         {!status && !error && mode === "read" && (
           <div className="ra-status">
-            {current >= 0 ? `Sentence ${current + 1} / ${segments.length}` : `${segments.length} sentences`} · click
-            a sentence to read from there
+            {currentGroup >= 0 ? `Part ${currentGroup + 1} / ${groups.length}` : `${groups.length} parts`} · click a
+            sentence or list item to read from there
           </div>
         )}
       </div>
