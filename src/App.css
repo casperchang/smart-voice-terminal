@@ -112,6 +112,17 @@ body, html {
   border: 1px solid rgba(229, 20, 0, 0.3);
 }
 
+.status-badge.checking {
+  background-color: rgba(148, 163, 184, 0.15);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.backend-notice {
+  font-size: 0.75rem;
+  color: #fbbf24;
+}
+
 .status-dot {
   width: 7px;
   height: 7px;

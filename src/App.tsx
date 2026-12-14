@@ -18,7 +18,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { writeText as writeClipboard, readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager";
 import "@xterm/xterm/css/xterm.css";
-import { OLLAMA_URL, refineDraft, diffWords } from "./refine";
+import { refineDraft, preloadModel, diffWords } from "./refine";
+import { BACKENDS, LOCAL, probeBackend, withFallbacks, type Backend } from "./backends";
 import { formatTranscript, normalizeCJK, hasCJK } from "./transcript";
 import ReadAloudPanel from "./ReadAloudPanel";
 import "./App.css";
@@ -85,9 +86,6 @@ function saveSetting(key: string, value: string) {
   }
 }
 
-// Preferred refinement models, best first (qwen3.6 fixed more misrecognitions at ~0.7s)
-const PREFERRED_MODELS = ["qwen3.6:latest", "qwen2.5:7b"];
-
 // Hold to talk; F12 is unused by common TUIs (htop uses F9/F10, mc uses F8)
 const PTT_KEY = "F12";
 const PTT_TAP_MS = 300;
@@ -103,6 +101,21 @@ function sanitizeForTerminal(text: string): string {
 
 const READ_PANEL_MIN = 260;
 const READ_PANEL_MAX = 900;
+
+// The server + model that refinements go to
+type LlmTarget = { backend: Backend; model: string };
+
+// The model chosen for this server if still installed, else the best preferred one, else the first
+function pickModel(backend: Backend, installed: string[]): string {
+  const saved = loadSetting(backend.modelKey);
+  return (
+    (saved && installed.includes(saved) ? saved : undefined) ??
+    backend.preferred.find((m) => installed.includes(m)) ??
+    installed[0] ??
+    saved ??
+    backend.preferred[0]
+  );
+}
 
 function App() {
   // Left read-aloud panel: open/closed and width, remembered between runs
@@ -149,10 +162,23 @@ function App() {
   const [sendNotice, setSendNotice] = useState("");
   useEffect(() => setSendNotice(""), [transcribedText]);
 
-  // Ollama integration state
+  // Which server runs the LLM, and whether it answers. The ref is what the recording flow
+  // reads (never stale); the state drives the UI.
   const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [ollamaModel, setOllamaModel] = useState<string>(() => loadSetting("ollamaModel") || PREFERRED_MODELS[0]);
-  const [ollamaOnline, setOllamaOnline] = useState<boolean | null>(null);
+  const [target, setTargetState] = useState<LlmTarget>(() => ({
+    backend: BACKENDS[0],
+    model: pickModel(BACKENDS[0], []),
+  }));
+  const targetRef = useRef(target);
+  const setTarget = (t: LlmTarget) => {
+    targetRef.current = t;
+    setTargetState(t);
+  };
+  const [llmOnline, setLlmOnline] = useState<boolean | null>(null);
+  const [backendNotice, setBackendNotice] = useState("");
+  // Pending machine selection; a refinement waits for it instead of using a server not checked yet
+  const selectionRef = useRef<Promise<void>>(Promise.resolve());
+  const selectionId = useRef(0);
 
   // Whisper settings
   const [sttLanguage, setSttLanguage] = useState<string>(() => loadSetting("sttLanguage") || "auto");
@@ -187,36 +213,46 @@ function App() {
     saveSetting("refineEnabled", String(on));
   };
 
-  const changeOllamaModel = (model: string) => {
-    setOllamaModel(model);
-    saveSetting("ollamaModel", model);
+  const changeModel = (model: string) => {
+    const { backend } = targetRef.current;
+    setTarget({ backend, model });
+    saveSetting(backend.modelKey, model);
   };
 
-  // Fetch Ollama models
-  const fetchOllamaModels = async () => {
-    try {
-      const res = await fetch(`${OLLAMA_URL}/api/tags`);
-      if (!res.ok) throw new Error("Failed to connect to Ollama");
-      const data = await res.json();
-      const modelNames: string[] = (data.models || []).map((m: any) => m.name);
-      setAvailableModels(modelNames);
-      setOllamaOnline(true);
-
-      // Keep the user's saved choice if still installed, else the best preferred model, else the first
-      const saved = loadSetting("ollamaModel");
-      const pick =
-        (saved && modelNames.includes(saved) ? saved : undefined) ??
-        PREFERRED_MODELS.find((m) => modelNames.includes(m)) ??
-        modelNames[0];
-      if (pick) setOllamaModel(pick);
-    } catch (err) {
-      console.warn("Could not query Ollama:", err);
-      setOllamaOnline(false);
-    }
+  // Use `wanted` if it answers, else the first fallback that does
+  const selectBackend = (wanted: Backend): Promise<void> => {
+    const id = ++selectionId.current;
+    const run = async () => {
+      setLlmOnline(null);
+      const problems: string[] = [];
+      for (const backend of withFallbacks(wanted)) {
+        try {
+          const models = await probeBackend(backend);
+          if (id !== selectionId.current) return; // a newer selection took over
+          setAvailableModels(models);
+          setTarget({ backend, model: pickModel(backend, models) });
+          setLlmOnline(true);
+          setBackendNotice(problems.length ? `${problems.join("; ")}. Using ${backend.label}.` : "");
+          // The first load can outlast the refinement timeout, so start it right away
+          if (backend !== LOCAL) preloadModel(backend, targetRef.current.model);
+          return;
+        } catch (e: any) {
+          if (id !== selectionId.current) return;
+          console.warn(`${backend.label}:`, e);
+          problems.push(`${backend.label}: ${e.message || e}`);
+        }
+      }
+      setAvailableModels([]);
+      setTarget({ backend: LOCAL, model: pickModel(LOCAL, []) });
+      setLlmOnline(false);
+      setBackendNotice(problems.join("; "));
+    };
+    selectionRef.current = run();
+    return selectionRef.current;
   };
 
   useEffect(() => {
-    fetchOllamaModels();
+    selectBackend(BACKENDS[0]);
     invoke<string>("stt_backend_info").then(setSttBackend).catch(console.error);
   }, []);
 
@@ -375,9 +411,31 @@ function App() {
 
   const refineWithLLM = async (draft: string, context: string) => {
     setIsProcessing(true);
-    setProcessingStatus(`Refining with ${ollamaModel}...`);
     try {
-      const llm = await refineDraft(ollamaModel, draft, context, myTermsList);
+      await selectionRef.current;
+      const { backend: chosen, model: chosenModel } = targetRef.current;
+      const refineOn = (backend: Backend, model: string) => {
+        setProcessingStatus(`Refining with ${model} (${backend.label})...`);
+        return refineDraft(backend, model, draft, context, myTermsList);
+      };
+      let llm = "";
+      let error: any = null;
+      for (const backend of withFallbacks(chosen)) {
+        try {
+          llm =
+            backend === chosen
+              ? await refineOn(backend, chosenModel)
+              : await refineOn(backend, pickModel(backend, await probeBackend(backend)));
+          error = null;
+          break;
+        } catch (e: any) {
+          console.warn(`${backend.label} failed:`, e);
+          // Finish this draft on the next server; meanwhile check which one to use from now on
+          if (backend === chosen) selectBackend(chosen);
+          error = error ?? e;
+        }
+      }
+      if (error) throw error;
       // Keep Chinese/English spacing and full-width punctuation consistent with the draft
       const refined = hasCJK(llm) ? normalizeCJK(llm) : llm;
       setLlmOutput(refined);
@@ -385,7 +443,7 @@ function App() {
     } catch (e: any) {
       console.error("LLM Refinement failed:", e);
       // Fall back to the raw draft; never put error text where it could be sent to the terminal
-      setRefineError(`Ollama error: ${e.message || e}. Using raw draft.`);
+      setRefineError(`LLM error: ${e.message || e}. Using raw draft.`);
       setTranscribedText(draft);
     } finally {
       setIsProcessing(false);
@@ -406,6 +464,10 @@ function App() {
       const freshCtx = getTerminalContext();
       recordCtxRef.current = freshCtx;
       setTerminalContext(freshCtx);
+      // Load the LLM while the user is speaking (it is unloaded after 30 idle minutes)
+      if (refineEnabled) {
+        selectionRef.current.then(() => preloadModel(targetRef.current.backend, targetRef.current.model));
+      }
 
       await invoke("start_recording");
       phaseRef.current = "recording";
@@ -632,33 +694,53 @@ function App() {
               <Cpu size={18} color="#38bdf8" />
               <span>Voice Agent</span>
             </h2>
-            <div className={`status-badge ${ollamaOnline ? "online" : "offline"}`}>
+            <div className={`status-badge ${llmOnline === null ? "checking" : llmOnline ? "online" : "offline"}`}>
               <span className="status-dot" />
-              <span>{ollamaOnline ? "Ollama Online" : "Ollama Offline"}</span>
+              <span>
+                {llmOnline === null ? "Checking..." : llmOnline ? "LLM Online" : "LLM Offline"}
+              </span>
             </div>
           </div>
+
+          <div className="model-selector-row">
+            <span className="model-label">Run on:</span>
+            <select
+              className="model-select"
+              value={target.backend.id}
+              onChange={(e) => selectBackend(BACKENDS.find((b) => b.id === e.target.value) ?? LOCAL)}
+              title="Server that runs the LLM. Every start tries the first one, then the next on this machine."
+            >
+              {BACKENDS.map((b, i) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                  {i === 0 ? " (default)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          {backendNotice && <div className="backend-notice">{backendNotice}</div>}
 
           <div className="model-selector-row">
             <span className="model-label">Model:</span>
             <select
               className="model-select"
-              value={ollamaModel}
-              onChange={(e) => changeOllamaModel(e.target.value)}
+              value={target.model}
+              onChange={(e) => changeModel(e.target.value)}
             >
               {availableModels.length > 0 ? (
                 availableModels.map((m) => (
                   <option key={m} value={m}>
-                    {m} {m === PREFERRED_MODELS[0] ? "★ (Recommended)" : m === "qwen2.5:7b" ? "⚡ (Fastest)" : ""}
+                    {m} {m === target.backend.preferred[0] ? "★ (Recommended)" : ""}
                   </option>
                 ))
               ) : (
-                <option value={ollamaModel}>{ollamaModel}</option>
+                <option value={target.model}>{target.model}</option>
               )}
             </select>
             <button
               className="refresh-btn"
-              onClick={fetchOllamaModels}
-              title="Refresh models from Ollama"
+              onClick={() => selectBackend(target.backend)}
+              title="Check this server again and refresh its models"
             >
               <RefreshCw size={13} />
             </button>

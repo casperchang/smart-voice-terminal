@@ -53,7 +53,7 @@ elif [[ ! -x "$BIN" ]]; then
 else
     changed=$(find "$PROJECT/src" "$PROJECT/src-tauri/src" "$PROJECT/index.html" \
         "$PROJECT/src-tauri/tauri.conf.json" "$PROJECT/src-tauri/Cargo.toml" \
-        "$PROJECT/src-tauri/capabilities" "$PROJECT/package.json" \
+        "$PROJECT/src-tauri/capabilities" "$PROJECT/package.json" "$PROJECT/.env.local" \
         -newer "$BIN" -type f 2>/dev/null | head -1)
     if [[ -n "$changed" ]]; then
         say "Source changed since last build (${changed#$PROJECT/})."
@@ -70,11 +70,16 @@ if (( needs_build )); then
 fi
 
 # --- dependencies (warn only; the app still starts) ---------------------
-if curl -s -m 2 "$OLLAMA_URL/api/tags" > /dev/null; then
-    ok "Ollama is running."
+# The app itself picks the LLM server (src/backends.ts); this only reports the two on this machine
+VLLM_URL="http://127.0.0.1:8000"
+if curl -s -m 2 "$VLLM_URL/v1/models" | grep -q '"id"'; then
+    ok "vLLM is running: used for LLM correction."
+elif curl -s -m 2 "$OLLAMA_URL/api/tags" > /dev/null; then
+    say "vLLM is not running ('docker start em-vllm'); using Ollama, which is slower."
 else
-    warn "Ollama is not reachable at $OLLAMA_URL: LLM correction will fail until it runs (e.g. 'sudo systemctl start ollama')."
+    warn "Neither vLLM nor Ollama is reachable: LLM correction will fail (try 'docker start em-vllm' or 'sudo systemctl start ollama')."
 fi
+command -v curl > /dev/null || warn "'curl' not found: speech recognition falls back to the slower whisper-cli."
 command -v arecord > /dev/null || warn "'arecord' not found: voice recording won't work (install alsa-utils)."
 [[ -x "$PROJECT/whisper_stt/build-cuda/bin/whisper-cli" || -x "$PROJECT/whisper_stt/build/bin/whisper-cli" ]] \
     || warn "whisper-cli not built: speech recognition won't work."

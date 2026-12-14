@@ -99,7 +99,8 @@ settings). F12 only records in the focused window.
 
 Sidebar settings (remembered between sessions):
 
-- **Model:** which Ollama model refines the text.
+- **Run on:** which server runs the LLM. Every start tries vLLM on this machine, then Ollama on this machine; this choice is not remembered. The RTX 5080 is used only when you pick it. If a server fails, that draft is refined on the next one.
+- **Model:** which model refines the text (remembered per server).
 - **Speech:** Auto-detect, English, Chinese (Traditional/Simplified), Japanese or Korean. A fixed language avoids mis-detection on short clips.
 - **LLM correction:** turn it off to use the raw transcript (faster).
 - **My terms:** comma-separated names you often say.
@@ -115,9 +116,11 @@ mic ─► arecord (16 kHz WAV) ─► whisper-cli ─► segments ─► format
 | Path | What's there |
 |---|---|
 | `src/App.tsx` | UI, terminal (xterm.js), recording flow, push-to-talk |
+| `src/backends.ts` | Servers that can run the LLM, reachability check |
 | `src/refine.ts` | LLM prompt, Ollama call, word/character diff |
 | `src/transcript.ts` | Joins Whisper segments; Chinese punctuation and spacing |
 | `src-tauri/src/lib.rs` | PTY (bash), recording, whisper-cli invocation |
+| `scripts/whisper_server.sh` | Keeps the Whisper model loaded (port 8722, about 2 GB) while the app is open |
 | `scripts/smart-voice.sh` | Build-if-needed launcher |
 | `whisper_stt/` | whisper.cpp (git submodule) |
 
@@ -126,9 +129,9 @@ mic ─► arecord (16 kHz WAV) ─► whisper-cli ─► segments ─► format
 | What | Where |
 |---|---|
 | Push-to-talk key | `PTT_KEY` in `src/App.tsx` (default `F12`) |
-| Preferred LLMs | `PREFERRED_MODELS` in `src/App.tsx` |
 | whisper.cpp location | env `SMART_VOICE_WHISPER_DIR` (default `./whisper_stt`) |
-| Ollama URL | `OLLAMA_URL` in `src/refine.ts` (default `http://127.0.0.1:11434`) |
+| LLM servers (URLs, order, preferred models, timeouts) | `src/backends.ts` |
+| Address of an optional second machine | `VITE_RTX5080_URL` in `.env.local` (see `.env.example`) |
 
 ## Development
 
@@ -139,8 +142,9 @@ npm run tauri dev    # hot-reloading dev build
 ## Troubleshooting
 
 - **Blank window, `KMS: DRM_IOCTL_MODE_CREATE_DUMB failed`:** a WebKitGTK and NVIDIA issue. The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` itself. If it's still blank, try `WEBKIT_DISABLE_COMPOSITING_MODE=1`.
-- **"Ollama Offline":** start Ollama (`systemctl start ollama` or `ollama serve`), then click the refresh button next to the model list.
-- **First refinement is slow:** Ollama is loading the model into memory. It then stays loaded for 30 minutes.
+- **"LLM Offline":** start vLLM (`docker start em-vllm`) or Ollama (`systemctl start ollama` or `ollama serve`), then click the refresh button next to the model list.
+- **Correction is slow the first time:** this happens with Ollama only, while it loads the model (it starts when you begin recording). vLLM always has its model loaded.
+- **Speech recognition takes over 1 s per clip:** the app is using `whisper-cli` because `whisper-server` is not running. See `~/.cache/smart-voice-terminal/whisper-server.log`.
 - **"(No speech detected)":** check the microphone with `arecord -d 3 test.wav && aplay test.wav`.
 - **Logs:** `~/.cache/smart-voice-terminal/<pid>.log` per instance, `build.log` for builds.
 

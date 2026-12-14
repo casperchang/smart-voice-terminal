@@ -97,6 +97,8 @@ fn start_recording(state: State<'_, AppState>) -> Result<(), String> {
     
     let mut proc = state.recording_process.lock().unwrap();
     *proc = Some(child);
+    // Normally running since app start; this restarts it if it died
+    thread::spawn(ensure_whisper_server);
     Ok(())
 }
 
@@ -119,6 +121,19 @@ fn first_existing(candidates: &[&str]) -> Option<std::path::PathBuf> {
         .find(|p| p.exists())
 }
 
+/// The meaningful line of whisper-cli's stderr. On a crash ggml appends a gdb backtrace,
+/// so the last line is noise (e.g. "wait4.c: No such file or directory"): prefer the
+/// first line mentioning an error, and only then fall back to the last line.
+fn whisper_error_line(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines
+        .iter()
+        .find(|l| l.to_lowercase().contains("error") && !l.starts_with('#'))
+        .or_else(|| lines.last())
+        .map(|l| l.to_string())
+        .unwrap_or_else(|| "unknown error".to_string())
+}
+
 /// Human-readable "model · backend" label for the UI.
 #[tauri::command]
 fn stt_backend_info() -> String {
@@ -131,6 +146,71 @@ fn stt_backend_info() -> String {
         None => "no whisper-cli",
     };
     format!("{} · {}", model, backend)
+}
+
+// ---- whisper-server (model kept loaded, shared by all instances) --------------
+const WHISPER_PORT: u16 = 8722;
+
+fn port_open(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+}
+
+/// Start whisper-server if it isn't running. Best effort: without it (or while it is still
+/// loading) transcription uses whisper-cli. GPU build only; a CPU server gains nothing.
+fn ensure_whisper_server() {
+    let dir = whisper_dir();
+    if port_open(WHISPER_PORT) || !dir.join("build-cuda/bin/whisper-server").exists() {
+        return;
+    }
+    let (Some(model), Ok(app)) = (first_existing(WHISPER_MODELS), std::env::current_exe()) else { return };
+    // Linux appends " (deleted)" once a rebuild has replaced the running binary
+    let app = app.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/whisper_server.sh");
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let log_dir = std::path::Path::new(&home).join(".cache/smart-voice-terminal");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let Ok(log) = std::fs::File::create(log_dir.join("whisper-server.log")) else { return };
+    let Ok(log_err) = log.try_clone() else { return };
+    // setsid: the server outlives this instance while others are still open
+    let started = Command::new("setsid")
+        .arg(script)
+        .arg(dir)
+        .arg(model)
+        .arg(WHISPER_PORT.to_string())
+        .arg(app)
+        .stdin(std::process::Stdio::null())
+        .stdout(log)
+        .stderr(log_err)
+        .spawn();
+    match started {
+        // Reap it when it exits
+        Ok(mut child) => { thread::spawn(move || child.wait()); }
+        Err(e) => eprintln!("could not start whisper-server: {}", e),
+    }
+}
+
+/// Transcribe through whisper-server: one segment per line, like whisper-cli.
+fn transcribe_with_server(language: &str, prompt: Option<&str>) -> Result<String, String> {
+    if !port_open(WHISPER_PORT) {
+        return Err("not running".to_string());
+    }
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "--fail", "-m", "30"])
+        .arg(format!("http://127.0.0.1:{}/inference", WHISPER_PORT))
+        .arg("-F").arg(format!("file=@{}", record_path().display()))
+        .args(["-F", "response_format=json"])
+        // --form-string: terminal text may start with "@" or "<", which -F would treat as a file
+        .arg("--form-string").arg(format!("language={}", language));
+    if let Some(p) = prompt {
+        cmd.arg("--form-string").arg(format!("prompt={}", p));
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let reply: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    reply["text"].as_str().map(str::to_string).ok_or_else(|| format!("unexpected reply: {}", reply))
 }
 
 /// Stop arecord with SIGINT so it finalizes the WAV header; SIGKILL only as a fallback.
@@ -164,6 +244,16 @@ fn strip_timestamp(line: &str) -> &str {
     line
 }
 
+/// One segment per line: strip the timestamp, drop empty lines and special tokens
+fn clean_transcript(text: &str) -> String {
+    text.lines()
+        .map(|l| strip_timestamp(l).trim())
+        .filter(|l| !l.is_empty())
+        .filter(|l| !is_special_token(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[tauri::command]
 async fn stop_recording_and_transcribe(
     state: State<'_, AppState>,
@@ -182,43 +272,78 @@ async fn stop_recording_and_transcribe(
     tauri::async_runtime::spawn_blocking(move || {
         stop_arecord(child);
 
-        let bin = first_existing(WHISPER_BINS).ok_or("whisper-cli not found (build whisper_stt first)")?;
-        let model = first_existing(WHISPER_MODELS).ok_or("No whisper model found in whisper_stt/models")?;
         let language = language.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "auto".to_string());
+        let prompt = prompt.filter(|p| !p.trim().is_empty());
 
-        let mut cmd = Command::new(bin);
-        cmd.arg("-m").arg(model)
-            .arg("-f").arg(record_path())
-            // Timestamps kept on purpose: one line per segment, so the pauses between
-            // segments survive and the frontend can punctuate them (Chinese has no spaces)
-            .arg("-np") // no prints/headers
-            .args(["-l", &language]);
-        // Initial prompt biases decoding toward vocabulary seen in the terminal
-        if let Some(p) = prompt.filter(|p| !p.trim().is_empty()) {
-            cmd.args(["--prompt", &p]);
+        // Fast path: the server that keeps the model loaded
+        match transcribe_with_server(&language, prompt.as_deref()) {
+            Ok(text) => {
+                let _ = std::fs::remove_file(record_path());
+                return Ok(clean_transcript(&text));
+            }
+            Err(e) => eprintln!("whisper-server: {}; using whisper-cli", e),
         }
 
-        let output = cmd.output();
+        // All existing builds, GPU first: if the CUDA build fails (e.g. CUDA can't get
+        // memory because LLMs + page cache fill the GB10's unified memory), retry on CPU.
+        let bins: Vec<std::path::PathBuf> = WHISPER_BINS
+            .iter()
+            .map(|rel| whisper_dir().join(rel))
+            .filter(|p| p.exists())
+            .collect();
+        if bins.is_empty() {
+            let _ = std::fs::remove_file(record_path());
+            return Err("whisper-cli not found (build whisper_stt first)".to_string());
+        }
+        let model = first_existing(WHISPER_MODELS).ok_or("No whisper model found in whisper_stt/models")?;
+
+        // Attempts: GPU build, the GPU build again after a pause (the OOM is often
+        // momentary), then the CPU build with the small base model (large-v3-turbo on CPU
+        // takes ~1 min for 10 s of audio, base ~4 s).
+        let base = whisper_dir().join("models/ggml-base.bin");
+        let mut attempts: Vec<(&std::path::PathBuf, &std::path::PathBuf)> = Vec::new();
+        for bin in &bins {
+            if bin.to_string_lossy().contains("build-cuda") {
+                attempts.push((bin, &model));
+                attempts.push((bin, &model));
+            } else {
+                attempts.push((bin, if base.exists() { &base } else { &model }));
+            }
+        }
+
+        let mut last_err = String::new();
+        let mut output = None;
+        for (i, (bin, model)) in attempts.iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            }
+            let mut cmd = Command::new(bin);
+            cmd.arg("-m").arg(model)
+                .arg("-f").arg(record_path())
+                // Timestamps kept on purpose: one line per segment, so the pauses between
+                // segments survive and the frontend can punctuate them (Chinese has no spaces)
+                .arg("-np") // no prints/headers
+                .args(["-l", &language]);
+            // Initial prompt biases decoding toward vocabulary seen in the terminal
+            if let Some(p) = &prompt {
+                cmd.args(["--prompt", p]);
+            }
+            match cmd.output() {
+                Ok(o) if o.status.success() => {
+                    output = Some(o);
+                    break;
+                }
+                Ok(o) => {
+                    last_err = whisper_error_line(&String::from_utf8_lossy(&o.stderr));
+                    eprintln!("whisper-cli failed ({}): {}", bin.display(), last_err);
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
         let _ = std::fs::remove_file(record_path());
-        let output = output.map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "whisper-cli failed: {}",
-                String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("unknown error")
-            ));
-        }
+        let output = output.ok_or_else(|| format!("whisper-cli failed: {}", last_err))?;
 
-        let text = String::from_utf8_lossy(&output.stdout).to_string();
-
-        // One segment per line: strip the timestamp, drop empty lines and special tokens
-        let cleaned = text.lines()
-            .map(|l| strip_timestamp(l).trim())
-            .filter(|l| !l.is_empty())
-            .filter(|l| !is_special_token(l))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        Ok(cleaned)
+        Ok(clean_transcript(&String::from_utf8_lossy(&output.stdout)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -228,8 +353,7 @@ async fn stop_recording_and_transcribe(
 const TTS_PORT: u16 = 8721;
 
 fn tts_server_up() -> bool {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], TTS_PORT));
-    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
+    port_open(TTS_PORT)
 }
 
 /// Python with kokoro_onnx: $SMART_VOICE_TTS_PYTHON, else EchoMentor's venv.
@@ -281,6 +405,8 @@ pub fn run() {
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+
+    thread::spawn(ensure_whisper_server);
 
     let app_state = AppState {
         writer: Arc::new(Mutex::new(None)),

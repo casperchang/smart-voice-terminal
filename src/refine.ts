@@ -1,6 +1,8 @@
-// LLM refinement of speech-to-text drafts: minimal-edit correction via Ollama.
+// LLM refinement of speech-to-text drafts: minimal-edit correction via vLLM or Ollama.
 
-export const OLLAMA_URL = "http://127.0.0.1:11434";
+import type { Backend } from "./backends";
+
+const KEEP_ALIVE = "30m";
 
 const SYSTEM_PROMPT = `You fix speech-to-text (STT) transcripts in a developer's voice terminal.
 The user dictates either a shell command or a message (often to an AI coding assistant running in the terminal).
@@ -57,7 +59,7 @@ const userTurn = (context: string, draft: string, vocabulary: string[] = []) =>
   (vocabulary.length ? `User's vocabulary (correct spellings): ${vocabulary.join(", ")}\n\n` : "") +
   `STT draft:\n${draft}`;
 
-export function buildRefineRequest(model: string, draft: string, context: string, vocabulary: string[] = []) {
+export function buildRefineRequest(model: string, draft: string, context: string, vocabulary: string[] = [], numCtx?: number) {
   const messages = [{ role: "system", content: SYSTEM_PROMPT }];
   for (const [ctx, input, output] of EXAMPLES) {
     messages.push({ role: "user", content: userTurn(ctx, input) });
@@ -71,8 +73,8 @@ export function buildRefineRequest(model: string, draft: string, context: string
     stream: false,
     // Reasoning models (e.g. qwen3.x) would otherwise think first; this task doesn't need it
     think: false,
-    keep_alive: "30m",
-    options: { temperature: 0 },
+    keep_alive: KEEP_ALIVE,
+    options: { temperature: 0, ...(numCtx ? { num_ctx: numCtx } : {}) },
   };
 }
 
@@ -95,23 +97,53 @@ export function cleanLLMOutput(raw: string): string {
   return cleaned;
 }
 
+/** Load the model (no generation) so the next refinement doesn't wait for it. Best effort. */
+export function preloadModel(backend: Backend, model: string) {
+  if (backend.api === "openai") return; // vLLM always has its model loaded
+  fetch(`${backend.url}/api/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    // Same num_ctx as the refinement: a different one would make Ollama load it again
+    body: JSON.stringify({
+      model,
+      keep_alive: KEEP_ALIVE,
+      ...(backend.numCtx ? { options: { num_ctx: backend.numCtx } } : {}),
+    }),
+    signal: AbortSignal.timeout(120_000),
+  }).catch(() => {});
+}
+
 export async function refineDraft(
+  backend: Backend,
   model: string,
   draft: string,
   context: string,
   vocabulary: string[] = [],
 ): Promise<string> {
-  const response = await fetch(`${OLLAMA_URL}/api/chat`, {
+  const request = buildRefineRequest(model, draft, context, vocabulary, backend.numCtx);
+  const openai = backend.api === "openai";
+  const response = await fetch(`${backend.url}${openai ? "/v1/chat/completions" : "/api/chat"}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(buildRefineRequest(model, draft, context, vocabulary)),
+    body: JSON.stringify(
+      openai
+        ? {
+            model,
+            messages: request.messages,
+            temperature: 0,
+            chat_template_kwargs: { enable_thinking: false },
+          }
+        : request,
+    ),
+    signal: backend.refineTimeoutMs ? AbortSignal.timeout(backend.refineTimeoutMs) : undefined,
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || `HTTP ${response.status}: ${response.statusText}`);
+    const detail = errorData.error?.message ?? errorData.error;
+    throw new Error(detail || `HTTP ${response.status}: ${response.statusText}`);
   }
   const data = await response.json();
-  return cleanLLMOutput(data.message?.content || "") || draft;
+  return cleanLLMOutput((openai ? data.choices?.[0]?.message?.content : data.message?.content) || "") || draft;
 }
 
 export type DiffToken = { text: string; kind: "same" | "added" | "removed" };
