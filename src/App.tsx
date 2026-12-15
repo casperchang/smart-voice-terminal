@@ -19,7 +19,7 @@ import { listen } from "@tauri-apps/api/event";
 import { writeText as writeClipboard, readText as readClipboard } from "@tauri-apps/plugin-clipboard-manager";
 import "@xterm/xterm/css/xterm.css";
 import { refineDraft, preloadModel, diffWords } from "./refine";
-import { BACKENDS, LOCAL, probeBackend, withFallbacks, type Backend } from "./backends";
+import { BACKENDS, LOCAL, modelLabel, probeBackend, withFallbacks, type Backend } from "./backends";
 import { formatTranscript, normalizeCJK, hasCJK } from "./transcript";
 import ReadAloudPanel from "./ReadAloudPanel";
 import "./App.css";
@@ -415,7 +415,7 @@ function App() {
       await selectionRef.current;
       const { backend: chosen, model: chosenModel } = targetRef.current;
       const refineOn = (backend: Backend, model: string) => {
-        setProcessingStatus(`Refining with ${model} (${backend.label})...`);
+        setProcessingStatus(`Refining with ${modelLabel(model)} (${backend.label})...`);
         return refineDraft(backend, model, draft, context, myTermsList);
       };
       let llm = "";
@@ -730,11 +730,11 @@ function App() {
               {availableModels.length > 0 ? (
                 availableModels.map((m) => (
                   <option key={m} value={m}>
-                    {m} {m === target.backend.preferred[0] ? "★ (Recommended)" : ""}
+                    {modelLabel(m)} {m === target.backend.preferred[0] ? "★ (Recommended)" : ""}
                   </option>
                 ))
               ) : (
-                <option value={target.model}>{target.model}</option>
+                <option value={target.model}>{modelLabel(target.model)}</option>
               )}
             </select>
             <button

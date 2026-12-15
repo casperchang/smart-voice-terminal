@@ -100,7 +100,7 @@ settings). F12 only records in the focused window.
 Sidebar settings (remembered between sessions):
 
 - **Run on:** which server runs the LLM. Every start tries vLLM on this machine, then Ollama on this machine; this choice is not remembered. The RTX 5080 is used only when you pick it. If a server fails, that draft is refined on the next one.
-- **Model:** which model refines the text (remembered per server).
+- **Model:** which model refines the text (remembered per server). vLLM models show the name of the model it really loaded, not its alias (`local-brain`).
 - **Speech:** Auto-detect, English, Chinese (Traditional/Simplified), Japanese or Korean. A fixed language avoids mis-detection on short clips.
 - **LLM correction:** turn it off to use the raw transcript (faster).
 - **My terms:** comma-separated names you often say.

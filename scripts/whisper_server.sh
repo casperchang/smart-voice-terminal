@@ -4,6 +4,10 @@
 #   whisper_server.sh <whisper dir> <model file> <port> <app binary>
 set -uo pipefail
 DIR="$1"; MODEL="$2"; PORT="$3"; APP="$4"
+# One server only: windows opened together would each load a model, since the port is free
+# until loading ends and whisper-server lets several processes share a port
+exec 9> "${XDG_RUNTIME_DIR:-/tmp}/smart-voice-whisper-$PORT.lock"
+flock -n 9 || exit 0
 # Search settings of whisper-cli, so the text is the same as with the CLI fallback
 "$DIR/build-cuda/bin/whisper-server" -m "$MODEL" --host 127.0.0.1 --port "$PORT" -bs 5 -bo 5 &
 SERVER=$!

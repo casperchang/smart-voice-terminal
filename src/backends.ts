@@ -68,6 +68,15 @@ export const withFallbacks = (first: Backend): Backend[] => [
 
 const PROBE_TIMEOUT_MS = 2500;
 
+/** Readable names for models that vLLM serves under an alias, by the model it really loaded */
+const VLLM_LABELS: Record<string, string> = {
+  "Qwen3.6-35B-A3B-FP8": "Qwen 3.6 35B (vLLM)",
+};
+const aliasLabels = new Map<string, string>();
+
+/** Name to show for a model. Requests still use its id. */
+export const modelLabel = (model: string): string => aliasLabels.get(model) ?? model;
+
 /** Names of the available models. Throws if the server doesn't answer in time (a hung
  *  machine still accepts connections, so the timeout matters) or has no models. */
 export async function probeBackend(backend: Backend): Promise<string[]> {
@@ -83,7 +92,12 @@ export async function probeBackend(backend: Backend): Promise<string[]> {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   const names: string[] = openai
-    ? (data.data || []).map((m: { id: string }) => m.id)
+    ? (data.data || []).map((m: { id: string; root?: string }) => {
+        // "root" is the loaded model's path, so the label stays true if the alias is repointed
+        const real = m.root?.split("/").filter(Boolean).pop();
+        if (real) aliasLabels.set(m.id, VLLM_LABELS[real] ?? `${real} (vLLM)`);
+        return m.id;
+      })
     : (data.models || []).map((m: { name: string }) => m.name);
   if (!names.length) throw new Error("no models installed");
   return names;
