@@ -102,6 +102,9 @@ function sanitizeForTerminal(text: string): string {
 const READ_PANEL_MIN = 260;
 const READ_PANEL_MAX = 900;
 
+// A speech model, as reported by the app (see STT_MODELS in lib.rs)
+type SttModel = { id: string; label: string };
+
 // The server + model that refinements go to
 type LlmTarget = { backend: Backend; model: string };
 
@@ -182,7 +185,15 @@ function App() {
 
   // Whisper settings
   const [sttLanguage, setSttLanguage] = useState<string>(() => loadSetting("sttLanguage") || "auto");
-  const [sttBackend, setSttBackend] = useState<string>("");
+  const [sttModels, setSttModels] = useState<SttModel[]>([]);
+  const [sttModel, setSttModel] = useState<string>(() => loadSetting("sttModel") || "whisper");
+  const sttModelLabel = sttModels.find((m) => m.id === sttModel)?.label ?? "Whisper.cpp";
+
+  const changeSttModel = (id: string) => {
+    setSttModel(id);
+    saveSetting("sttModel", id);
+    invoke("prepare_stt", { sttModel: id }).catch(console.error);
+  };
 
   const changeSttLanguage = (lang: string) => {
     setSttLanguage(lang);
@@ -253,7 +264,15 @@ function App() {
 
   useEffect(() => {
     selectBackend(BACKENDS[0]);
-    invoke<string>("stt_backend_info").then(setSttBackend).catch(console.error);
+    invoke<SttModel[]>("stt_models")
+      .then((models) => {
+        setSttModels(models);
+        // The saved model may have been removed since
+        const id = models.find((m) => m.id === sttModel)?.id ?? models[0].id;
+        setSttModel(id);
+        return invoke("prepare_stt", { sttModel: id });
+      })
+      .catch(console.error);
   }, []);
 
   // Extract recent lines from terminal buffer for LLM context
@@ -469,7 +488,7 @@ function App() {
         selectionRef.current.then(() => preloadModel(targetRef.current.backend, targetRef.current.model));
       }
 
-      await invoke("start_recording");
+      await invoke("start_recording", { sttModel });
       phaseRef.current = "recording";
       setIsRecording(true);
       setProcessingStatus("Recording audio...");
@@ -501,11 +520,12 @@ function App() {
     setLlmOutput(null);
     setRefineError("");
     setShowRawDraft(false);
-    setProcessingStatus(`Transcribing speech (${sttBackend || "Whisper.cpp"})...`);
+    setProcessingStatus(`Transcribing speech (${sttModelLabel})...`);
     try {
       const text = await invoke<string>("stop_recording_and_transcribe", {
         language: whisperLanguageCode(sttLanguage),
         prompt: buildWhisperPrompt(ctx, sttLanguage, myTermsList),
+        sttModel,
       });
       const draft = formatTranscript(text || "");
       if (!draft) {
@@ -750,6 +770,23 @@ function App() {
             <span className="model-label">Speech:</span>
             <select
               className="model-select"
+              value={sttModel}
+              onChange={(e) => changeSttModel(e.target.value)}
+              title="Model that turns speech into text. The LLM then corrects its output."
+            >
+              {sttModels.map((m, i) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                  {i === 0 ? " (default)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="model-selector-row">
+            <span className="model-label">Language:</span>
+            <select
+              className="model-select"
               value={sttLanguage}
               onChange={(e) => changeSttLanguage(e.target.value)}
               title="Spoken language (fixing it avoids mis-detection on short clips)"
@@ -760,7 +797,6 @@ function App() {
                 </option>
               ))}
             </select>
-            {sttBackend && <span className="stt-backend">{sttBackend}</span>}
           </div>
 
           <label className="refine-toggle" title="Correct misheard words with the LLM before sending">

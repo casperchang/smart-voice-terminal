@@ -100,6 +100,7 @@ settings). F12 only records in the focused window.
 Sidebar settings (remembered between sessions):
 
 - **Run on:** which server runs the LLM. Every start tries vLLM on this machine, then Ollama on this machine; this choice is not remembered. The RTX 5080 is used only when you pick it. If a server fails, that draft is refined on the next one.
+- **Speech:** which model turns speech into text: Whisper (default) or, on a GPU build, [Breeze-ASR-25](https://huggingface.co/MediaTek-Research/Breeze-ASR-25) (Taiwanese Mandarin mixed with English). Breeze appears only if `whisper_stt/models/ggml-breeze-asr-25-q5_0.bin` exists: convert the official weights with `whisper_stt/models/convert-h5-to-ggml.py`, then `whisper-quantize` to `q5_0`.
 - **Model:** which model refines the text (remembered per server). vLLM models show the name of the model it really loaded, not its alias (`local-brain`).
 - **Speech:** Auto-detect, English, Chinese (Traditional/Simplified), Japanese or Korean. A fixed language avoids mis-detection on short clips.
 - **LLM correction:** turn it off to use the raw transcript (faster).
@@ -120,7 +121,7 @@ mic ─► arecord (16 kHz WAV) ─► whisper-cli ─► segments ─► format
 | `src/refine.ts` | LLM prompt, Ollama call, word/character diff |
 | `src/transcript.ts` | Joins Whisper segments; Chinese punctuation and spacing |
 | `src-tauri/src/lib.rs` | PTY (bash), recording, whisper-cli invocation |
-| `scripts/whisper_server.sh` | Keeps the Whisper model loaded (port 8722, about 2 GB) while the app is open |
+| `scripts/whisper_server.sh` | Keeps a speech model loaded while the app is open, one server per model (Whisper: port 8722, Breeze: port 8723; about 2 GB each) |
 | `scripts/smart-voice.sh` | Build-if-needed launcher |
 | `whisper_stt/` | whisper.cpp (git submodule) |
 
@@ -144,7 +145,7 @@ npm run tauri dev    # hot-reloading dev build
 - **Blank window, `KMS: DRM_IOCTL_MODE_CREATE_DUMB failed`:** a WebKitGTK and NVIDIA issue. The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` itself. If it's still blank, try `WEBKIT_DISABLE_COMPOSITING_MODE=1`.
 - **"LLM Offline":** start vLLM (`docker start em-vllm`) or Ollama (`systemctl start ollama` or `ollama serve`), then click the refresh button next to the model list.
 - **Correction is slow the first time:** this happens with Ollama only, while it loads the model (it starts when you begin recording). vLLM always has its model loaded.
-- **Speech recognition takes over 1 s per clip:** the app is using `whisper-cli` because `whisper-server` is not running. See `~/.cache/smart-voice-terminal/whisper-server.log`.
+- **Speech recognition takes over 1 s per clip:** the app is using `whisper-cli` because `whisper-server` is not running. See `~/.cache/smart-voice-terminal/whisper-server-<model>.log`.
 - **"(No speech detected)":** check the microphone with `arecord -d 3 test.wav && aplay test.wav`.
 - **Logs:** `~/.cache/smart-voice-terminal/<pid>.log` per instance, `build.log` for builds.
 

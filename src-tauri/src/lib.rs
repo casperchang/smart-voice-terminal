@@ -88,7 +88,7 @@ fn record_path() -> std::path::PathBuf {
 }
 
 #[tauri::command]
-fn start_recording(state: State<'_, AppState>) -> Result<(), String> {
+fn start_recording(state: State<'_, AppState>, stt_model: Option<String>) -> Result<(), String> {
     let child = Command::new("arecord")
         .args(&["-f", "S16_LE", "-c", "1", "-r", "16000"])
         .arg(record_path())
@@ -97,8 +97,8 @@ fn start_recording(state: State<'_, AppState>) -> Result<(), String> {
     
     let mut proc = state.recording_process.lock().unwrap();
     *proc = Some(child);
-    // Normally running since app start; this restarts it if it died
-    thread::spawn(ensure_whisper_server);
+    // Normally running since the model was selected; this restarts it if it died
+    thread::spawn(move || ensure_whisper_server(stt_model_by_id(stt_model.as_deref())));
     Ok(())
 }
 
@@ -112,7 +112,29 @@ fn whisper_dir() -> std::path::PathBuf {
 
 // First existing entry wins: GPU build before CPU build, larger model before base
 const WHISPER_BINS: &[&str] = &["build-cuda/bin/whisper-cli", "build/bin/whisper-cli"];
-const WHISPER_MODELS: &[&str] = &["models/ggml-large-v3-turbo.bin", "models/ggml-base.bin"];
+
+/// A speech model the user can choose. Each has its own server port, so windows using
+/// different models don't disturb each other.
+struct SttModel {
+    id: &'static str,
+    files: &'static [&'static str],
+    port: u16,
+}
+
+/// The first one is the default
+const STT_MODELS: &[SttModel] = &[
+    SttModel { id: "whisper", files: &["models/ggml-large-v3-turbo.bin", "models/ggml-base.bin"], port: 8722 },
+    // Whisper large-v2 fine-tuned by MediaTek for Taiwanese Mandarin mixed with English
+    SttModel { id: "breeze", files: &["models/ggml-breeze-asr-25-q5_0.bin"], port: 8723 },
+];
+
+/// The chosen model if it is installed, else the default
+fn stt_model_by_id(id: Option<&str>) -> &'static SttModel {
+    STT_MODELS
+        .iter()
+        .find(|m| Some(m.id) == id && first_existing(m.files).is_some())
+        .unwrap_or(&STT_MODELS[0])
+}
 
 fn first_existing(candidates: &[&str]) -> Option<std::path::PathBuf> {
     candidates
@@ -134,50 +156,73 @@ fn whisper_error_line(stderr: &str) -> String {
         .unwrap_or_else(|| "unknown error".to_string())
 }
 
-/// Human-readable "model · backend" label for the UI.
+#[derive(serde::Serialize)]
+struct SttModelInfo {
+    id: &'static str,
+    label: String,
+}
+
+/// Installed speech models for the UI, the default first.
 #[tauri::command]
-fn stt_backend_info() -> String {
-    let model = first_existing(WHISPER_MODELS)
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().trim_start_matches("ggml-").to_string()))
-        .unwrap_or_else(|| "no model".to_string());
+fn stt_models() -> Vec<SttModelInfo> {
     let backend = match first_existing(WHISPER_BINS) {
         Some(p) if p.to_string_lossy().contains("build-cuda") => "CUDA",
         Some(_) => "CPU",
         None => "no whisper-cli",
     };
-    format!("{} · {}", model, backend)
+    STT_MODELS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let file = first_existing(m.files);
+            // Others need the GPU: the CPU build always uses the small base model
+            if i > 0 && (file.is_none() || backend != "CUDA") {
+                return None;
+            }
+            let name = match &file {
+                _ if m.id == "breeze" => "Breeze-ASR-25".to_string(),
+                Some(p) => format!("Whisper {}", p.file_stem().unwrap_or_default().to_string_lossy().trim_start_matches("ggml-")),
+                None => "no model".to_string(),
+            };
+            Some(SttModelInfo { id: m.id, label: format!("{} · {}", name, backend) })
+        })
+        .collect()
 }
 
-// ---- whisper-server (model kept loaded, shared by all instances) --------------
-const WHISPER_PORT: u16 = 8722;
+/// Load the model the user selected, so the first recording doesn't wait for it.
+#[tauri::command]
+fn prepare_stt(stt_model: Option<String>) {
+    thread::spawn(move || ensure_whisper_server(stt_model_by_id(stt_model.as_deref())));
+}
 
+// ---- whisper-server (keeps a model loaded, shared by all instances) -----------
 fn port_open(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok()
 }
 
-/// Start whisper-server if it isn't running. Best effort: without it (or while it is still
+/// Start this model's whisper-server if it isn't running. Best effort: without it (or while it is still
 /// loading) transcription uses whisper-cli. GPU build only; a CPU server gains nothing.
-fn ensure_whisper_server() {
+fn ensure_whisper_server(stt: &SttModel) {
     let dir = whisper_dir();
-    if port_open(WHISPER_PORT) || !dir.join("build-cuda/bin/whisper-server").exists() {
+    if port_open(stt.port) || !dir.join("build-cuda/bin/whisper-server").exists() {
         return;
     }
-    let (Some(model), Ok(app)) = (first_existing(WHISPER_MODELS), std::env::current_exe()) else { return };
+    let (Some(model), Ok(app)) = (first_existing(stt.files), std::env::current_exe()) else { return };
     // Linux appends " (deleted)" once a rebuild has replaced the running binary
     let app = app.to_string_lossy().trim_end_matches(" (deleted)").to_string();
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/whisper_server.sh");
     let home = std::env::var_os("HOME").unwrap_or_default();
     let log_dir = std::path::Path::new(&home).join(".cache/smart-voice-terminal");
     let _ = std::fs::create_dir_all(&log_dir);
-    let Ok(log) = std::fs::File::create(log_dir.join("whisper-server.log")) else { return };
+    let Ok(log) = std::fs::File::create(log_dir.join(format!("whisper-server-{}.log", stt.id))) else { return };
     let Ok(log_err) = log.try_clone() else { return };
     // setsid: the server outlives this instance while others are still open
     let started = Command::new("setsid")
         .arg(script)
         .arg(dir)
         .arg(model)
-        .arg(WHISPER_PORT.to_string())
+        .arg(stt.port.to_string())
         .arg(app)
         .stdin(std::process::Stdio::null())
         .stdout(log)
@@ -191,13 +236,13 @@ fn ensure_whisper_server() {
 }
 
 /// Transcribe through whisper-server: one segment per line, like whisper-cli.
-fn transcribe_with_server(language: &str, prompt: Option<&str>) -> Result<String, String> {
-    if !port_open(WHISPER_PORT) {
+fn transcribe_with_server(port: u16, language: &str, prompt: Option<&str>) -> Result<String, String> {
+    if !port_open(port) {
         return Err("not running".to_string());
     }
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "--fail", "-m", "30"])
-        .arg(format!("http://127.0.0.1:{}/inference", WHISPER_PORT))
+        .arg(format!("http://127.0.0.1:{}/inference", port))
         .arg("-F").arg(format!("file=@{}", record_path().display()))
         .args(["-F", "response_format=json"])
         // --form-string: terminal text may start with "@" or "<", which -F would treat as a file
@@ -244,10 +289,22 @@ fn strip_timestamp(line: &str) -> &str {
     line
 }
 
-/// One segment per line: strip the timestamp, drop empty lines and special tokens
+/// Remove decoder tokens such as <|4.59|>, which Breeze writes for silence
+fn strip_decoder_tokens(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("<|") {
+        let Some(len) = rest[start..].find("|>") else { break };
+        out.push_str(&rest[..start]);
+        rest = &rest[start + len + 2..];
+    }
+    out + rest
+}
+
+/// One segment per line: strip timestamps and decoder tokens, drop empty lines and special tokens
 fn clean_transcript(text: &str) -> String {
     text.lines()
-        .map(|l| strip_timestamp(l).trim())
+        .map(|l| strip_decoder_tokens(strip_timestamp(l)).trim().to_string())
         .filter(|l| !l.is_empty())
         .filter(|l| !is_special_token(l))
         .collect::<Vec<_>>()
@@ -259,6 +316,7 @@ async fn stop_recording_and_transcribe(
     state: State<'_, AppState>,
     language: Option<String>,
     prompt: Option<String>,
+    stt_model: Option<String>,
 ) -> Result<String, String> {
     // 1. Stop recording
     let child = state
@@ -272,11 +330,12 @@ async fn stop_recording_and_transcribe(
     tauri::async_runtime::spawn_blocking(move || {
         stop_arecord(child);
 
+        let stt = stt_model_by_id(stt_model.as_deref());
         let language = language.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "auto".to_string());
         let prompt = prompt.filter(|p| !p.trim().is_empty());
 
         // Fast path: the server that keeps the model loaded
-        match transcribe_with_server(&language, prompt.as_deref()) {
+        match transcribe_with_server(stt.port, &language, prompt.as_deref()) {
             Ok(text) => {
                 let _ = std::fs::remove_file(record_path());
                 return Ok(clean_transcript(&text));
@@ -295,7 +354,7 @@ async fn stop_recording_and_transcribe(
             let _ = std::fs::remove_file(record_path());
             return Err("whisper-cli not found (build whisper_stt first)".to_string());
         }
-        let model = first_existing(WHISPER_MODELS).ok_or("No whisper model found in whisper_stt/models")?;
+        let model = first_existing(stt.files).ok_or("No whisper model found in whisper_stt/models")?;
 
         // Attempts: GPU build, the GPU build again after a pause (the OOM is often
         // momentary), then the CPU build with the small base model (large-v3-turbo on CPU
@@ -406,8 +465,6 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
-    thread::spawn(ensure_whisper_server);
-
     let app_state = AppState {
         writer: Arc::new(Mutex::new(None)),
         master: Arc::new(Mutex::new(None)),
@@ -418,7 +475,20 @@ pub fn run() {
         .manage(app_state)
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![init_pty, pty_write, pty_resize, start_recording, stop_recording_and_transcribe, stt_backend_info, ensure_tts_server])
+        .invoke_handler(tauri::generate_handler![init_pty, pty_write, pty_resize, start_recording, stop_recording_and_transcribe, stt_models, prepare_stt, ensure_tts_server])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_transcript;
+
+    #[test]
+    fn drops_decoder_tokens_and_keeps_speech() {
+        assert_eq!(clean_transcript("<|4.59|>\n"), "");
+        assert_eq!(clean_transcript(" git status <|2.00|>\n[BLANK_AUDIO]\n"), "git status");
+        assert_eq!(clean_transcript("[00:00:00.000 --> 00:00:02.000]  a <| b |> c"), "a  c");
+        assert_eq!(clean_transcript("cat <| file"), "cat <| file");
+    }
 }

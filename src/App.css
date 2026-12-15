@@ -168,12 +168,6 @@ body, html {
   padding: 8px 10px;
 }
 
-.stt-backend {
-  font-size: 0.72rem;
-  color: var(--muted-text);
-  white-space: nowrap;
-}
-
 .refresh-btn {
   background: #2c2c32;
   border: 1px solid #4a4a54;
