@@ -81,7 +81,8 @@ else
 fi
 command -v curl > /dev/null || warn "'curl' not found: speech recognition falls back to the slower whisper-cli."
 command -v arecord > /dev/null || warn "'arecord' not found: voice recording won't work (install alsa-utils)."
-[[ -x "$PROJECT/whisper_stt/build-cuda/bin/whisper-cli" || -x "$PROJECT/whisper_stt/build/bin/whisper-cli" ]] \
+WHISPER_DIR="${SMART_VOICE_WHISPER_DIR:-$PROJECT/whisper_stt}"
+[[ -x "$WHISPER_DIR/build-cuda/bin/whisper-cli" || -x "$WHISPER_DIR/build/bin/whisper-cli" ]] \
     || warn "whisper-cli not built: speech recognition won't work."
 
 # --- launch (detached, survives closing this terminal) ------------------

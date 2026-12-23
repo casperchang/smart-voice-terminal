@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import {
@@ -13,6 +13,8 @@ import {
   Cpu,
   Terminal as TerminalIcon,
   BookOpenText,
+  Moon,
+  Sun,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -22,7 +24,9 @@ import { refineDraft, preloadModel, diffWords } from "./refine";
 import { BACKENDS, LOCAL, modelLabel, probeBackend, withFallbacks, type Backend } from "./backends";
 import { formatTranscript, normalizeCJK, hasCJK } from "./transcript";
 import ReadAloudPanel from "./ReadAloudPanel";
+import { TERMINAL_THEMES, applyTheme, type ThemeName } from "./theme";
 import "./App.css";
+import "./light.css";
 
 const WHISPER_LANGUAGES: { code: string; label: string }[] = [
   { code: "auto", label: "Auto-detect" },
@@ -121,6 +125,19 @@ function pickModel(backend: Backend, installed: string[]): string {
 }
 
 function App() {
+  // Light (report style) or the original dark look; switching keeps the terminal session
+  const [theme, setTheme] = useState<ThemeName>(() => (loadSetting("theme") === "dark" ? "dark" : "light"));
+  useLayoutEffect(() => {
+    applyTheme(theme);
+    // On the first run the terminal doesn't exist yet: it is created with this theme below
+    if (termInstance.current) Object.assign(termInstance.current.options, TERMINAL_THEMES[theme]);
+  }, [theme]);
+  const toggleTheme = () => {
+    const next = theme === "light" ? "dark" : "light";
+    setTheme(next);
+    saveSetting("theme", next);
+  };
+
   // Left read-aloud panel: open/closed and width, remembered between runs
   const [readPanelOpen, setReadPanelOpen] = useState(() => loadSetting("readPanelOpen") === "true");
   const [readPanelWidth, setReadPanelWidth] = useState(() => Number(loadSetting("readPanelWidth")) || 380);
@@ -309,10 +326,7 @@ function App() {
       fontSize: 14,
       // Extra line spacing so underscores ('_') at the bottom of a cell aren't clipped by the next row
       lineHeight: 1.2,
-      theme: {
-        background: "#151515",
-        foreground: "#d4d4d4",
-      },
+      ...TERMINAL_THEMES[theme],
     });
 
     const fitAddon = new FitAddon();
@@ -689,6 +703,13 @@ function App() {
           title={readPanelOpen ? "Hide Read Aloud panel" : "Show Read Aloud panel"}
         >
           <BookOpenText size={20} />
+        </button>
+        <button
+          className="activity-btn"
+          onClick={toggleTheme}
+          title={theme === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
+        >
+          {theme === "light" ? <Moon size={19} /> : <Sun size={19} />}
         </button>
       </div>
 

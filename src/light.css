@@ -1,0 +1,227 @@
+/* Light theme, after ~/PROJECTS_report_style_guideline.html: warm grey page, white cards,
+   1px lines, no shadows, colour only where it means something. App.css holds the dark theme. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f6f3;
+  --card: #fff;
+  --ink: #1d1d1f;
+  --muted: #6b6b70;
+  --line: #e4e2dc;
+  --accent: #2f6fde;
+  --active: #1f8a4c;
+  --paused: #b7791f;
+  --danger: #c0392b;
+  --amber-text: #8a5a12; /* --paused is too pale for small running text */
+  --mono: ui-monospace, SFMono-Regular, Menlo, "DejaVu Sans Mono", monospace;
+
+  /* Names used by App.css */
+  --bg-color: var(--bg);
+  --panel-bg: var(--bg);
+  --text-color: var(--ink);
+  --border-color: var(--line);
+  --accent-color: var(--accent);
+  --accent-hover: #245cc0;
+  --danger-color: var(--danger);
+  --success-color: var(--active);
+  --muted-text: var(--muted);
+}
+
+[data-theme="light"] body {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", sans-serif;
+}
+
+[data-theme="light"] button,
+[data-theme="light"] select,
+[data-theme="light"] .terms-input {
+  font-family: inherit;
+}
+
+/* ---- Terminal: a white card on the page ---- */
+[data-theme="light"] .terminal-container {
+  background-color: var(--card);
+  height: auto;
+  margin: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+/* Secondary text ("dim"): the report's muted grey instead of a half-transparent one */
+[data-theme="light"] .xterm-rows .xterm-dim:not([class*="xterm-fg-"]),
+[data-theme="light"] .xterm-rows .xterm-dim.xterm-fg-7 {
+  color: var(--muted) !important;
+}
+
+/* Reverse video: with minimumContrastRatio on, xterm.js 6 starts from the wrong text colour (grey) */
+[data-theme="light"] .xterm-rows .xterm-bg-257:not([class*="xterm-fg-"]) {
+  color: var(--card) !important;
+}
+
+/* The leftover strip below the last row is black in xterm.css */
+[data-theme="light"] .xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+
+/* ---- Voice panel ---- */
+[data-theme="light"] .header-top h2,
+[data-theme="light"] .ra-header h2 {
+  color: var(--ink);
+}
+
+[data-theme="light"] .header h2 svg,
+[data-theme="light"] .section-label svg {
+  stroke: var(--accent);
+}
+
+[data-theme="light"] .status-badge {
+  background-color: transparent;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+[data-theme="light"] .status-badge.online { color: var(--active); }
+[data-theme="light"] .status-badge.offline { color: var(--danger); }
+[data-theme="light"] .status-badge.checking { color: var(--muted); }
+
+[data-theme="light"] .backend-notice,
+[data-theme="light"] .send-notice,
+[data-theme="light"] .review-summary { color: var(--amber-text); }
+[data-theme="light"] .review-summary.unchanged { color: var(--active); }
+[data-theme="light"] .review-summary.error,
+[data-theme="light"] .ra-status.error { color: var(--danger); }
+
+[data-theme="light"] .model-label,
+[data-theme="light"] .ra-settings label { font-weight: 400; }
+
+[data-theme="light"] .model-select,
+[data-theme="light"] .terms-input {
+  background-color: var(--card) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 8px;
+  color-scheme: light !important;
+}
+[data-theme="light"] .model-select {
+  min-width: 0; /* long names must not push the refresh button out */
+  /* WebKitGTK draws its own grey, taller box otherwise */
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%236b6b70' stroke-width='1.5'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 26px;
+  text-overflow: ellipsis;
+}
+[data-theme="light"] .model-select option {
+  background-color: var(--card) !important;
+  color: var(--ink) !important;
+}
+[data-theme="light"] .model-select:focus,
+[data-theme="light"] .terms-input:focus { border-color: var(--accent) !important; }
+[data-theme="light"] .terms-input::placeholder { color: var(--muted); }
+
+[data-theme="light"] .refresh-btn,
+[data-theme="light"] .header-action-btn,
+[data-theme="light"] .action-btn,
+[data-theme="light"] .ra-icon-btn {
+  background-color: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+[data-theme="light"] .refresh-btn { border-radius: 8px; }
+[data-theme="light"] .header-action-btn { border-radius: 999px; padding: 2px 9px; }
+[data-theme="light"] .refresh-btn:hover,
+[data-theme="light"] .header-action-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background-color: var(--card);
+}
+[data-theme="light"] .action-btn,
+[data-theme="light"] .ra-icon-btn { border-radius: 8px; }
+[data-theme="light"] .action-btn:hover:not(:disabled),
+[data-theme="light"] .ra-icon-btn:hover:not(:disabled) { background-color: #efede8; }
+
+/* Main buttons: solid ink, like the selected filter in the report; red only while recording */
+[data-theme="light"] .record-btn,
+[data-theme="light"] .ra-speak-btn,
+[data-theme="light"] .ra-speak-btn.active {
+  background-color: var(--ink);
+  color: var(--bg);
+  box-shadow: none;
+}
+[data-theme="light"] .record-btn:hover:not(:disabled),
+[data-theme="light"] .ra-speak-btn:hover:not(:disabled) {
+  background-color: #3a3a3e;
+  transform: none;
+}
+[data-theme="light"] .record-btn.recording,
+[data-theme="light"] .record-btn.recording:hover:not(:disabled) {
+  background-color: var(--danger);
+  color: #fff;
+}
+[data-theme="light"] .send-btn {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+[data-theme="light"] .send-btn:hover:not(:disabled) { background-color: var(--accent-hover); }
+
+[data-theme="light"] .recording-hint,
+[data-theme="light"] .ra-status,
+[data-theme="light"] .diff-legend { color: var(--muted); }
+
+[data-theme="light"] .section-label,
+[data-theme="light"] .draft-title {
+  color: var(--muted);
+  letter-spacing: 0.06em;
+}
+
+[data-theme="light"] .context-editor,
+[data-theme="light"] .text-editor,
+[data-theme="light"] .ra-editor,
+[data-theme="light"] .ra-reader {
+  background-color: var(--card);
+  color: var(--ink);
+  border-color: var(--line);
+  border-radius: 8px;
+}
+[data-theme="light"] .context-editor { font-family: var(--mono); color: #4a4a4f; }
+[data-theme="light"] .text-editor { font-family: var(--mono); }
+[data-theme="light"] .context-editor:focus,
+[data-theme="light"] .text-editor:focus,
+[data-theme="light"] .ra-editor:focus,
+[data-theme="light"] .ra-reader:focus { border-color: var(--accent); }
+[data-theme="light"] textarea::placeholder { color: var(--muted); }
+
+[data-theme="light"] .draft-box {
+  background-color: var(--card);
+  border-color: var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+[data-theme="light"] .draft-body { color: var(--ink); }
+[data-theme="light"] .diff-legend { border-top: 1px solid var(--line); }
+[data-theme="light"] .diff-added { background-color: #fbeccb; color: #6f4708; }
+[data-theme="light"] .diff-removed { color: var(--danger); opacity: 1; }
+
+[data-theme="light"] .sidebar ::-webkit-scrollbar-thumb,
+[data-theme="light"] .sidebar::-webkit-scrollbar-thumb { background-color: #cbc8c0; }
+[data-theme="light"] .sidebar ::-webkit-scrollbar-thumb:hover,
+[data-theme="light"] .sidebar::-webkit-scrollbar-thumb:hover { background-color: #a9a69e; }
+
+/* ---- Activity bar + Read Aloud ---- */
+[data-theme="light"] .activity-bar { background-color: var(--bg); }
+[data-theme="light"] .activity-btn { color: var(--muted); }
+[data-theme="light"] .activity-btn:hover { color: var(--ink); }
+[data-theme="light"] .activity-btn.active { color: var(--ink); border-left-color: var(--ink); }
+[data-theme="light"] .ra-header h2 svg { stroke: var(--paused); }
+[data-theme="light"] .panel-resizer:hover,
+[data-theme="light"] body.resizing .panel-resizer { background-color: var(--accent); }
+[data-theme="light"] .ra-seg:hover { background-color: #f3f1ec; }
+[data-theme="light"] .ra-seg.done { color: var(--muted); }
+[data-theme="light"] .ra-seg.current { color: var(--ink); }
